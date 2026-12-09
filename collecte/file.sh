@@ -39,6 +39,10 @@ La file reprend toute seule dans l'heure qui suit (aucune vague n'est perdue)."
     if [ -n "$n" ]; then gh issue comment "$n" -R "$GITHUB_REPOSITORY" -b "$corps"
     else gh issue create -R "$GITHUB_REPOSITORY" -t "$TITRE" -b "$corps" -a "$QUI" || gh issue create -R "$GITHUB_REPOSITORY" -t "$TITRE" -b "@$QUI $corps"; fi
     echo "::error::$2" ;;
+  alerte_si_absente)
+    n=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITRE\"" --json number -q '.[0].number')
+    [ -n "$n" ] && { echo "Alerte déjà ouverte (issue $n)."; exit 0; }
+    bash "$0" alerte "$2" ;;
   fin_alerte)
     for n in $(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITRE\"" --json number -q '.[].number'); do
       gh issue close "$n" -R "$GITHUB_REPOSITORY" -c "Nouvelle clé acceptée, la collecte a repris." || true

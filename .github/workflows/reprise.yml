@@ -52,6 +52,6 @@ jobs:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
         run: |
           [ -s prive/collecte/file_attente.txt ] || { echo "File d'attente vide."; exit 0; }
-          bash collecte/file.sh cle_ok || { echo "Clé refusée : on attend une nouvelle clé."; exit 0; }
+          bash collecte/file.sh cle_ok || { bash collecte/file.sh alerte_si_absente "La clé Riot est refusée ou expirée et des vagues attendent dans la file."; exit 0; }
           bash collecte/file.sh fin_alerte
           bash collecte/file.sh lancer
