@@ -8,6 +8,8 @@ def get(u):
 v = get("https://ddragon.leagueoflegends.com/api/versions.json")[0]
 dd = get(f"https://ddragon.leagueoflegends.com/cdn/{v}/data/fr_FR/item.json")
 json.dump(dd, open(f"{out}/dd_fr_item.json", "w"), ensure_ascii=False)
+en = get(f"https://ddragon.leagueoflegends.com/cdn/{v}/data/en_US/item.json")
+json.dump({i: o["name"] for i, o in en["data"].items()}, open(f"{out}/dd_en_noms.json", "w"), ensure_ascii=False)
 binj = get("https://raw.communitydragon.org/latest/game/items.cdtb.bin.json")
 keep = ("itemID", "mDataValues", "mItemCalculations", "mItemDataClient")
 items = {}
