@@ -16,6 +16,8 @@ items = {}
 for k, o in binj.items():
     if k.startswith("Items/") and isinstance(o, dict) and "itemID" in o:
         items[k] = {kk: o[kk] for kk in keep if kk in o}
+        # statistiques de l'objet (mFlatPhysicalDamageMod, mPercentBaseHPRegenMod...) : nombres seulement
+        items[k]["stats"] = {kk: vv for kk, vv in o.items() if isinstance(vv, (int, float)) and not isinstance(vv, bool)}
         c = items[k].get("mItemDataClient")
         if isinstance(c, dict):
             items[k]["mItemDataClient"] = {kk: c[kk] for kk in ("mDescription", "mTooltipData") if kk in c}
