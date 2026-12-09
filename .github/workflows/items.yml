@@ -1,0 +1,43 @@
+name: Données des objets (infobulles)
+
+# Télécharge les données des objets (Data Dragon de Riot + CommunityDragon) et les enregistre
+# dans le dépôt privé (travail/items-infobulles/riot/) sur la branche choisie. À relancer à chaque patch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branche:
+        description: "Branche du dépôt privé où enregistrer"
+        required: false
+        default: "main"
+  push:
+    branches: [claude/project-thread-lazgfq]
+    paths: [items/**, .github/workflows/items.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  items:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BR: ${{ inputs.branche || 'claude/project-thread-lazgfq' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: julians271102-cpu/nexus-meta
+          token: ${{ secrets.RESULTATS_TOKEN }}
+          path: prive
+          ref: ${{ env.BR }}
+          sparse-checkout: travail/items-infobulles
+      - run: python items/extraire.py prive/travail/items-infobulles/riot
+      - run: |
+          cd prive
+          git config user.name "collecte-auto"
+          git config user.email "collecte-auto@users.noreply.github.com"
+          git add --sparse travail/items-infobulles/riot
+          git diff --cached --quiet && { echo "Rien de nouveau."; exit 0; }
+          git commit -q -m "Données des objets (Data Dragon $(python3 -c 'import json;print(json.load(open("travail/items-infobulles/riot/version.json"))["ddragon"])'))"
+          for i in 1 2 3 4; do git pull -q --rebase origin "$BR" && git push -q origin HEAD:"$BR" && break; sleep $((i*10)); done
