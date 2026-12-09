@@ -92,9 +92,11 @@ jobs:
               manquants="$manquants $c"
             fi
           done
+          # Progression à l'écran SANS pseudo (dépôt public) : seules les lignes connues passent, le nom du joueur est remplacé par « joueur ». Journal complet dans le dépôt privé.
+          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p'; }
           if [ -n "$manquants" ]; then
             echo "Recherche des candidats :$manquants (détails dans le journal privé)"
-            python chercher_candidats.py --master "$MASTER" $manquants >> journal.txt 2>&1 || { echo "::error::Recherche des candidats échouée (voir le journal dans le dépôt privé)"; exit 1; }
+            python -u chercher_candidats.py --master "$MASTER" $manquants 2>&1 | tee -a journal.txt | filtre || { echo "::error::Recherche des candidats échouée (voir le journal dans le dépôt privé)"; exit 1; }
           fi
 
       - name: Lire les parties
@@ -105,11 +107,13 @@ jobs:
           NB: ${{ inputs.parties }}
           MASTER: ${{ inputs.master }}
         run: |
+          # Progression à l'écran SANS pseudo (dépôt public) : seules les lignes connues passent, le nom du joueur est remplacé par « joueur ». Journal complet dans le dépôt privé.
+          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p'; }
           for c in $CHAMPS; do
             c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
             RANG=GRANDMASTER; [ "$MASTER" != "0" ] && RANG=MASTER
             echo "$(date +%H:%M) $c : lecture des parties"
-            python relever.py "$c" "$NB" --rang-minimum "$RANG" >> journal.txt 2>&1 || echo "::warning::$c : collecte incomplète"
+            python -u relever.py "$c" "$NB" --rang-minimum "$RANG" 2>&1 | tee -a journal.txt | filtre || echo "::warning::$c : collecte incomplète"
             [ -f "parties_$c.json" ] && echo "$c : fichier de parties prêt"
           done
 
