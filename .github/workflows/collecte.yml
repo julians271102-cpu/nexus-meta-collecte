@@ -145,7 +145,6 @@ jobs:
       - name: Enregistrer les résultats dans le dépôt privé
         if: always()
         working-directory: collecte
-        env:
         run: |
           D=../prive/collecte
           mkdir -p "$D/resultats" "$D/journaux"
