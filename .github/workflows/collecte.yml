@@ -1,8 +1,11 @@
 name: Collecte des parties (API de Riot)
 
 # Dépôt public : seuls les scripts sont ici. Les résultats (joueurs, parties) partent dans le
-# dépôt privé julians271102-cpu/nexus-meta (secret RESULTATS_TOKEN). Aucun nom de joueur ne doit
-# apparaître dans les journaux : la sortie des scripts va dans un fichier enregistré dans le dépôt privé.
+# dépôt privé julians271102-cpu/nexus-meta (secret RESULTATS_TOKEN). Aucun pseudo dans les journaux publics :
+# la sortie complète va dans un journal enregistré dans le dépôt privé, l'écran ne montre que la progression filtrée.
+# File automatique : à la fin, la vague est traitée (travail/scripts/apres_vague.sh du dépôt privé) puis la suivante part.
+# Clé Riot refusée : la vague (ou les champions non finis) revient en tête de file, une issue prévient l'utilisateur,
+# et reprise.yml relance la file toutes les heures dès qu'une clé valide est en place.
 
 on:
   workflow_dispatch:
@@ -10,6 +13,10 @@ on:
       champions:
         description: "Champions à collecter, séparés par des espaces (noms de Riot : alistar ambessa amumu anivia)"
         required: true
+      vague:
+        description: "Nom de la vague (vague16…) : si rempli, la vague est traitée automatiquement à la fin"
+        required: false
+        default: ""
       parties:
         description: "Parties lues par joueur"
         required: false
@@ -26,6 +33,7 @@ on:
 permissions:
   contents: read
   actions: write
+  issues: write
 
 concurrency:
   group: collecte
@@ -33,6 +41,8 @@ concurrency:
 
 env:
   PRIVE: julians271102-cpu/nexus-meta
+  GH_TOKEN: ${{ github.token }}
+  VAGUE: ${{ inputs.vague }}
 
 jobs:
   collecte:
@@ -68,10 +78,12 @@ jobs:
       - name: Vérifier la clé
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+          CHAMPS: ${{ inputs.champions }}
         run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" -H "X-Riot-Token: $RIOT_API_KEY" https://euw1.api.riotgames.com/lol/status/v4/platform-data)
-          echo "Réponse de Riot : $code"
-          if [ "$code" != "200" ]; then echo "::error::Clé Riot refusée ou expirée : collez une nouvelle clé dans le secret RIOT_API_KEY de ce dépôt."; exit 1; fi
+          if bash collecte/file.sh cle_ok; then bash collecte/file.sh fin_alerte; exit 0; fi
+          bash collecte/file.sh remettre "$VAGUE" "$CHAMPS"
+          bash collecte/file.sh alerte "La clé Riot est refusée ou expirée : la vague « ${VAGUE:-sans nom} : $CHAMPS » n'a pas pu partir. Elle attend en tête de file."
+          exit 1
 
       - name: Trouver les candidats (Challenger et Grandmaster)
         working-directory: collecte
@@ -81,6 +93,7 @@ jobs:
           REUTILISER: ${{ inputs.reutiliser }}
           MASTER: ${{ inputs.master }}
         run: |
+          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p'; }
           manquants=""
           for c in $CHAMPS; do
             c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
@@ -92,14 +105,13 @@ jobs:
               manquants="$manquants $c"
             fi
           done
-          # Progression à l'écran SANS pseudo (dépôt public) : seules les lignes connues passent, le nom du joueur est remplacé par « joueur ». Journal complet dans le dépôt privé.
-          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p'; }
           if [ -n "$manquants" ]; then
-            echo "Recherche des candidats :$manquants (détails dans le journal privé)"
+            echo "Recherche des candidats :$manquants"
             python -u chercher_candidats.py --master "$MASTER" $manquants 2>&1 | tee -a journal.txt | filtre || { echo "::error::Recherche des candidats échouée (voir le journal dans le dépôt privé)"; exit 1; }
           fi
 
       - name: Lire les parties
+        id: lire
         working-directory: collecte
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
@@ -107,15 +119,20 @@ jobs:
           NB: ${{ inputs.parties }}
           MASTER: ${{ inputs.master }}
         run: |
-          # Progression à l'écran SANS pseudo (dépôt public) : seules les lignes connues passent, le nom du joueur est remplacé par « joueur ». Journal complet dans le dépôt privé.
           filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p'; }
+          ok=""; ko=""
           for c in $CHAMPS; do
             c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
             RANG=GRANDMASTER; [ "$MASTER" != "0" ] && RANG=MASTER
             echo "$(date +%H:%M) $c : lecture des parties"
-            python -u relever.py "$c" "$NB" --rang-minimum "$RANG" 2>&1 | tee -a journal.txt | filtre || echo "::warning::$c : collecte incomplète"
-            [ -f "parties_$c.json" ] && echo "$c : fichier de parties prêt"
+            if python -u relever.py "$c" "$NB" --rang-minimum "$RANG" 2>&1 | tee -a journal.txt | filtre; then
+              ok="$ok $c"; echo "$c : fichier de parties prêt"
+            else
+              ko="$ko $c"; echo "::warning::$c : collecte incomplète"
+            fi
           done
+          echo "ok=$(echo $ok)" >> "$GITHUB_OUTPUT"
+          echo "ko=$(echo $ko)" >> "$GITHUB_OUTPUT"
 
       - name: Enregistrer les résultats dans le dépôt privé
         if: always()
@@ -136,6 +153,35 @@ jobs:
           for i in 1 2 3 4; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep $((i*10)); done
           echo "Résultats enregistrés dans le dépôt privé."
 
+      - name: Champions non finis (clé Riot)
+        if: always() && steps.lire.outputs.ko != ''
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+          KO: ${{ steps.lire.outputs.ko }}
+        run: |
+          if bash collecte/file.sh cle_ok; then
+            echo "::warning::Non finis alors que la clé marche : $KO (pas remis dans la file, à regarder)"
+          else
+            bash collecte/file.sh remettre "$VAGUE" "$KO"
+            bash collecte/file.sh alerte "La clé Riot a expiré pendant la collecte. Champions à refaire, remis en tête de file : $KO."
+          fi
+
+      - name: Traiter la vague (dossiers, données, métriques) dans le dépôt privé
+        if: always() && env.VAGUE != '' && steps.lire.outputs.ok != ''
+        env:
+          OK: ${{ steps.lire.outputs.ok }}
+        run: |
+          pip install -q pandas openpyxl
+          cd prive
+          git sparse-checkout add travail collecte/filtrer_joueurs.py collecte/analyse.py 'collecte/resultats/metriques_*.json' $(for c in $OK; do echo "collecte/resultats/parties_$c.json"; done)
+          git pull -q --rebase origin main
+          bash travail/scripts/apres_vague.sh "$VAGUE" $OK 2>&1 | tee /tmp/traitement.txt | grep -E "joueurs gardés|écrit|pages :|parties avec métriques|impossible|pas de parties|Fini" || true
+          # Suivi lisible sans Claude : une ligne par champion dans travail/suivi-collectes.md
+          S=travail/suivi-collectes.md
+          [ -f "$S" ] || printf '# Suivi des collectes (rempli par GitHub)\n\nÀ recopier dans le tableau « Champions » quand on le met à jour.\n\n| Date | Vague | Champion | Joueurs gardés | Joueurs à 95 %% et plus | Parties par rôle |\n|---|---|---|---|---|---|\n' > "$S"
+          python3 -c "import re,sys,os,datetime,zoneinfo; d=datetime.datetime.now(zoneinfo.ZoneInfo('Europe/Paris')).strftime('%d/%m %Hh%M'); [print('| %s | %s | %s | %s | %s | %s |' % ((d, os.environ['VAGUE']) + m.groups())) for l in open('/tmp/traitement.txt') for m in [re.match(r'(.*) : joueurs gardés (\\d+) , OTP (\\d+) , parties par rôle (.*)', re.sub(r'np\\.int64\\((\\d+)\\)', r'\\1', l.strip()))] if m]" >> "$S"
+          git add --sparse "$S" && git commit -q -m "Suivi des collectes : $VAGUE ($OK)" && for i in 1 2 3 4; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep $((i*10)); done || true
+
       - name: Alléger le cache (listes de parties des jours passés, parties complètes de plus de 3 jours)
         if: always()
         working-directory: collecte
@@ -155,22 +201,13 @@ jobs:
 
       - name: Supprimer les anciennes copies du cache (seule la dernière sert)
         if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           gh cache list -R "$GITHUB_REPOSITORY" --key riot- --sort created_at --order desc --limit 100 --json id -q '.[1:][].id' | while read id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY" || true; done
 
       - name: Lancer la vague suivante (collecte/file_attente.txt du dépôt privé)
         if: success()
         env:
-          GH_TOKEN: ${{ github.token }}
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
         run: |
-          cd prive
-          git pull -q --rebase origin main
-          f=collecte/file_attente.txt
-          [ -s "$f" ] || { echo "File d'attente vide."; exit 0; }
-          suivante=$(head -n 1 "$f")
-          tail -n +2 "$f" > "$f.tmp" && mv "$f.tmp" "$f"
-          git add "$f" && git commit -q -m "File d'attente : lance $suivante" && git push -q origin HEAD:main
-          gh workflow run collecte.yml -R "$GITHUB_REPOSITORY" --ref main -f champions="$suivante"
-          echo "::notice::Vague suivante lancée : $suivante"
+          bash collecte/file.sh cle_ok || { echo "Clé refusée : la file attend une nouvelle clé (reprise automatique toutes les heures)."; exit 0; }
+          bash collecte/file.sh lancer

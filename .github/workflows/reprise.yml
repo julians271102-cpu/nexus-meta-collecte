@@ -1,0 +1,57 @@
+name: Reprise de la file d'attente
+
+# Toutes les heures : si aucune collecte ne tourne, que la file n'est pas vide et que la clé Riot marche,
+# lance la vague en tête de file. Sert à reprendre seul après une nouvelle clé.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  issues: write
+
+concurrency:
+  group: reprise
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  reprise:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Une collecte tourne déjà ?
+        id: occupe
+        run: |
+          n=$(gh run list -R "$GITHUB_REPOSITORY" -w collecte.yml --json status -q '[.[] | select(.status != "completed")] | length')
+          echo "n=$n" >> "$GITHUB_OUTPUT"; echo "Collectes en cours ou en attente : $n"
+
+      - uses: actions/checkout@v4
+        if: steps.occupe.outputs.n == '0'
+
+      - name: Récupérer la file d'attente (dépôt privé)
+        if: steps.occupe.outputs.n == '0'
+        uses: actions/checkout@v4
+        with:
+          repository: julians271102-cpu/nexus-meta
+          token: ${{ secrets.RESULTATS_TOKEN }}
+          path: prive
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            collecte/file_attente.txt
+
+      - name: Lancer la vague en tête de file si la clé marche
+        if: steps.occupe.outputs.n == '0'
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+        run: |
+          [ -s prive/collecte/file_attente.txt ] || { echo "File d'attente vide."; exit 0; }
+          bash collecte/file.sh cle_ok || { echo "Clé refusée : on attend une nouvelle clé."; exit 0; }
+          bash collecte/file.sh fin_alerte
+          bash collecte/file.sh lancer
