@@ -1,0 +1,172 @@
+name: Collecte des parties (API de Riot)
+
+# Dépôt public : seuls les scripts sont ici. Les résultats (joueurs, parties) partent dans le
+# dépôt privé julians271102-cpu/nexus-meta (secret RESULTATS_TOKEN). Aucun nom de joueur ne doit
+# apparaître dans les journaux : la sortie des scripts va dans un fichier enregistré dans le dépôt privé.
+
+on:
+  workflow_dispatch:
+    inputs:
+      champions:
+        description: "Champions à collecter, séparés par des espaces (noms de Riot : alistar ambessa amumu anivia)"
+        required: true
+      parties:
+        description: "Parties lues par joueur"
+        required: false
+        default: "60"
+      reutiliser:
+        description: "Réutiliser la liste de joueurs déjà trouvée (dépôt privé) si elle existe"
+        required: false
+        default: "oui"
+      master:
+        description: "Ajouter les N meilleurs Master de chaque serveur (0 = non ; seulement avec l'accord de l'utilisateur)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: collecte
+  cancel-in-progress: false
+
+env:
+  PRIVE: julians271102-cpu/nexus-meta
+
+jobs:
+  collecte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Récupérer la file d'attente et les listes de joueurs (dépôt privé)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PRIVE }}
+          token: ${{ secrets.RESULTATS_TOKEN }}
+          path: prive
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            collecte/file_attente.txt
+            collecte/resultats/candidats_*.json
+            collecte/resultats/rangs_*.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Reprendre le cache des appels à Riot
+        uses: actions/cache/restore@v4
+        with:
+          path: collecte/cache_riot
+          key: riot-${{ github.run_id }}
+          restore-keys: riot-
+
+      - name: Vérifier la clé
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" -H "X-Riot-Token: $RIOT_API_KEY" https://euw1.api.riotgames.com/lol/status/v4/platform-data)
+          echo "Réponse de Riot : $code"
+          if [ "$code" != "200" ]; then echo "::error::Clé Riot refusée ou expirée : collez une nouvelle clé dans le secret RIOT_API_KEY de ce dépôt."; exit 1; fi
+
+      - name: Trouver les candidats (Challenger et Grandmaster)
+        working-directory: collecte
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+          CHAMPS: ${{ inputs.champions }}
+          REUTILISER: ${{ inputs.reutiliser }}
+          MASTER: ${{ inputs.master }}
+        run: |
+          manquants=""
+          for c in $CHAMPS; do
+            c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
+            R=../prive/collecte/resultats
+            if [ "$REUTILISER" = "oui" ] && [ -f "$R/candidats_$c.json" ] && [ -f "$R/rangs_$c.json" ]; then
+              cp "$R/candidats_$c.json" "$R/rangs_$c.json" .
+              echo "$c : liste de joueurs déjà trouvée, réutilisée"
+            else
+              manquants="$manquants $c"
+            fi
+          done
+          if [ -n "$manquants" ]; then
+            echo "Recherche des candidats :$manquants (détails dans le journal privé)"
+            python chercher_candidats.py --master "$MASTER" $manquants >> journal.txt 2>&1 || { echo "::error::Recherche des candidats échouée (voir le journal dans le dépôt privé)"; exit 1; }
+          fi
+
+      - name: Lire les parties
+        working-directory: collecte
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+          CHAMPS: ${{ inputs.champions }}
+          NB: ${{ inputs.parties }}
+          MASTER: ${{ inputs.master }}
+        run: |
+          for c in $CHAMPS; do
+            c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
+            RANG=GRANDMASTER; [ "$MASTER" != "0" ] && RANG=MASTER
+            echo "$(date +%H:%M) $c : lecture des parties"
+            python relever.py "$c" "$NB" --rang-minimum "$RANG" >> journal.txt 2>&1 || echo "::warning::$c : collecte incomplète"
+            [ -f "parties_$c.json" ] && echo "$c : fichier de parties prêt"
+          done
+
+      - name: Enregistrer les résultats dans le dépôt privé
+        if: always()
+        working-directory: collecte
+        env:
+          CHAMPS: ${{ inputs.champions }}
+        run: |
+          D=../prive/collecte
+          mkdir -p "$D/resultats" "$D/journaux"
+          for f in candidats_*.json rangs_*.json parties_*.json; do [ -f "$f" ] && cp -f "$f" "$D/resultats/"; done
+          [ -f journal.txt ] && cp journal.txt "$D/journaux/collecte_${GITHUB_RUN_ID}.txt"
+          cd "$D"
+          git config user.name "collecte-auto"
+          git config user.email "collecte-auto@users.noreply.github.com"
+          git add --sparse resultats journaux
+          git diff --cached --quiet && { echo "Rien à enregistrer."; exit 0; }
+          git commit -q -m "Collecte : $CHAMPS"
+          for i in 1 2 3 4; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep $((i*10)); done
+          echo "Résultats enregistrés dans le dépôt privé."
+
+      - name: Alléger le cache (listes de parties des jours passés, parties complètes de plus de 3 jours)
+        if: always()
+        working-directory: collecte
+        run: |
+          [ -d cache_riot ] || exit 0
+          find cache_riot -name 'ids_*' ! -name "ids_$(date +%Y%m%d)_*" -delete
+          find cache_riot -name 'partie_*' -mtime +3 -delete
+          find cache_riot -name '*.tmp' -delete
+          du -sh cache_riot
+
+      - name: Garder le cache des appels à Riot (même si la collecte est arrêtée)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: collecte/cache_riot
+          key: riot-${{ github.run_id }}
+
+      - name: Supprimer les anciennes copies du cache (seule la dernière sert)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --key riot- --sort created_at --order desc --limit 100 --json id -q '.[1:][].id' | while read id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY" || true; done
+
+      - name: Lancer la vague suivante (collecte/file_attente.txt du dépôt privé)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd prive
+          git pull -q --rebase origin main
+          f=collecte/file_attente.txt
+          [ -s "$f" ] || { echo "File d'attente vide."; exit 0; }
+          suivante=$(head -n 1 "$f")
+          tail -n +2 "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+          git add "$f" && git commit -q -m "File d'attente : lance $suivante" && git push -q origin HEAD:main
+          gh workflow run collecte.yml -R "$GITHUB_REPOSITORY" --ref main -f champions="$suivante"
+          echo "::notice::Vague suivante lancée : $suivante"
