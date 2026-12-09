@@ -42,7 +42,6 @@ concurrency:
 env:
   PRIVE: julians271102-cpu/nexus-meta
   GH_TOKEN: ${{ github.token }}
-  VAGUE: ${{ inputs.vague }}
 
 jobs:
   collecte:
@@ -50,6 +49,18 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v5
+
+      - name: Lire la vague demandée
+        env:
+          IN_CHAMPS: ${{ inputs.champions }}
+          IN_VAGUE: ${{ inputs.vague }}
+        run: |
+          # Accepte aussi « vague16: kayle kayn » dans le champ des champions (ligne de file d'attente telle quelle).
+          v="$IN_VAGUE"; c="$IN_CHAMPS"
+          case "$c" in *:*) [ -z "$v" ] && v="${c%%:*}"; c="${c#*:}" ;; esac
+          v=$(echo $v); c=$(echo $c)
+          echo "VAGUE=$v" >> "$GITHUB_ENV"; echo "CHAMPS=$c" >> "$GITHUB_ENV"
+          echo "Vague : ${v:-sans nom} ; champions : $c"
 
       - name: Récupérer la file d'attente et les listes de joueurs (dépôt privé)
         uses: actions/checkout@v5
@@ -78,7 +89,6 @@ jobs:
       - name: Vérifier la clé
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-          CHAMPS: ${{ inputs.champions }}
         run: |
           if bash collecte/file.sh cle_ok; then bash collecte/file.sh fin_alerte; exit 0; fi
           bash collecte/file.sh remettre "$VAGUE" "$CHAMPS"
@@ -89,7 +99,6 @@ jobs:
         working-directory: collecte
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-          CHAMPS: ${{ inputs.champions }}
           REUTILISER: ${{ inputs.reutiliser }}
           MASTER: ${{ inputs.master }}
         run: |
@@ -115,7 +124,6 @@ jobs:
         working-directory: collecte
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-          CHAMPS: ${{ inputs.champions }}
           NB: ${{ inputs.parties }}
           MASTER: ${{ inputs.master }}
         run: |
@@ -138,7 +146,6 @@ jobs:
         if: always()
         working-directory: collecte
         env:
-          CHAMPS: ${{ inputs.champions }}
         run: |
           D=../prive/collecte
           mkdir -p "$D/resultats" "$D/journaux"
