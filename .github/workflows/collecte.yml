@@ -49,10 +49,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Récupérer la file d'attente et les listes de joueurs (dépôt privé)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ env.PRIVE }}
           token: ${{ secrets.RESULTATS_TOKEN }}
@@ -64,12 +64,12 @@ jobs:
             collecte/resultats/candidats_*.json
             collecte/resultats/rangs_*.json
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       - name: Reprendre le cache des appels à Riot
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: collecte/cache_riot
           key: riot-${{ github.run_id }}
@@ -194,7 +194,7 @@ jobs:
 
       - name: Garder le cache des appels à Riot (même si la collecte est arrêtée)
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: collecte/cache_riot
           key: riot-${{ github.run_id }}

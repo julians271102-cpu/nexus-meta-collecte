@@ -31,12 +31,12 @@ jobs:
           n=$(gh run list -R "$GITHUB_REPOSITORY" -w collecte.yml --json status -q '[.[] | select(.status != "completed")] | length')
           echo "n=$n" >> "$GITHUB_OUTPUT"; echo "Collectes en cours ou en attente : $n"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: steps.occupe.outputs.n == '0'
 
       - name: Récupérer la file d'attente (dépôt privé)
         if: steps.occupe.outputs.n == '0'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: julians271102-cpu/nexus-meta
           token: ${{ secrets.RESULTATS_TOKEN }}
