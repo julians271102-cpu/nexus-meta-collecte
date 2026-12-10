@@ -354,9 +354,11 @@ def main():
                             compteur['gardes'], champion))
                 ligne = '[%d/%d] %s (%s, %s) : %s' % (compteur['n'], len(joueurs), j['riotId'], j['tier'][:2], cl, msg)
                 if msg.endswith('au moins 50 %') and os.environ.get('GITHUB_ACTIONS') == 'true':
-                    # sur GitHub : ligne en vert, et un encadré « notice » en haut de la page de la collecte
-                    say('\033[1;32m%s   [joueur gardé %d/%s]\033[0m' % (ligne, compteur['gardes'], assez or '-'))
-                    say('::notice title=%s : joueur gardé (%d)::%s' % (champion, compteur['gardes'], ligne))
+                    # sur GitHub : ligne en vert, et un encadré « notice » en haut de la page de la collecte (sans le nom du joueur : dépôt public)
+                    anonyme = '[%d/%d] joueur (%s, %s) : %s' % (compteur['n'], len(joueurs), j['tier'][:2], cl, msg)
+                    say(ligne)
+                    say('\033[1;32m%s   [joueur gardé %d/%s]\033[0m' % (anonyme, compteur['gardes'], assez or '-'))
+                    say('::notice title=%s : joueur gardé (%d)::%s' % (champion, compteur['gardes'], anonyme))
                 else:
                     say(ligne)
             sauver(False)

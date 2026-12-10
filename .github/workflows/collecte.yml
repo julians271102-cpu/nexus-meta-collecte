@@ -102,7 +102,7 @@ jobs:
           REUTILISER: ${{ inputs.reutiliser }}
           MASTER: ${{ inputs.master }}
         run: |
-          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p'; }
+          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p; /^(\x1b\[1;32m\[|::notice title=)/p'; }
           manquants=""
           for c in $CHAMPS; do
             c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
@@ -127,7 +127,7 @@ jobs:
           NB: ${{ inputs.parties }}
           MASTER: ${{ inputs.master }}
         run: |
-          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p'; }
+          filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p; /^(\x1b\[1;32m\[|::notice title=)/p'; }
           ok=""; ko=""
           for c in $CHAMPS; do
             c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
