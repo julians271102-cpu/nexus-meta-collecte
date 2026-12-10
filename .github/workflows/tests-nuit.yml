@@ -1,0 +1,78 @@
+# Test complet des runes, chaque nuit (10 décembre 2026, accord de Julian).
+# Tourne ICI (dépôt public : minutes GitHub gratuites) sur la dernière version du site du dépôt privé (secret RESULTATS_TOKEN, lecture seule ici).
+# Lance l'ANCIEN test (pw_runes_all, toutes les pages, une par une) et le NOUVEAU (pw_runes_vite, en parallèle + données),
+# puis compare leurs résultats ligne à ligne. Échec ou résultats différents : une issue prévient Julian (e-mail).
+# Les journaux ne contiennent que des noms de champions (aucun nom de joueur).
+name: Test des runes (nuit)
+
+on:
+  schedule:
+    - cron: "0 1 * * *"   # 2 h, heure de Paris (hiver)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  runes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Récupérer le site et les tests (dépôt privé)
+        uses: actions/checkout@v5
+        with:
+          repository: julians271102-cpu/nexus-meta
+          token: ${{ secrets.RESULTATS_TOKEN }}
+          path: prive
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            site/index.html
+            tests/*.js
+            tests/*.json
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+
+      - name: "Installer Playwright (sans navigateur, Chrome est déjà sur la machine)"
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: cd prive/tests && npm install --no-save --no-audit --no-fund playwright
+
+      - name: Nouveau test (rapide)
+        id: nouveau
+        continue-on-error: true
+        run: |
+          cd prive/tests && cp ../site/index.html index_test.html
+          git -C .. log -1 --format='Version testée : %h (%cd)'
+          node pw_runes_vite.js > nouveau.txt 2>&1; c=$?; tail -4 nouveau.txt; grep '^FAIL' nouveau.txt | head -40; exit $c
+
+      - name: Ancien test (complet, une page à la fois)
+        id: ancien
+        continue-on-error: true
+        run: |
+          cd prive/tests
+          s=$(date +%s); node pw_runes_all.js > ancien.txt 2>&1; c=$?; echo "Durée : $(( ($(date +%s) - s) / 60 )) min"; tail -2 ancien.txt; grep '^FAIL' ancien.txt | head -40; exit $c
+
+      - name: Comparer les deux tests
+        id: comparer
+        run: |
+          cd prive/tests
+          grep '^OK\|^FAIL' ancien.txt | sort > a.txt
+          grep '^OK\|^FAIL' nouveau.txt | grep -v '^OK   données\|^FAIL données' | sort > n.txt
+          if cmp -s a.txt n.txt; then echo "Mêmes résultats ($(wc -l < a.txt) vérifications)."; echo "pareil=oui" >> "$GITHUB_OUTPUT"
+          else echo "RÉSULTATS DIFFÉRENTS :"; diff a.txt n.txt | head -40; echo "pareil=non" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Prévenir Julian si quelque chose ne va pas
+        if: steps.nouveau.outcome != 'success' || steps.ancien.outcome != 'success' || steps.comparer.outputs.pareil != 'oui'
+        run: |
+          t="Test des runes de la nuit : à regarder"
+          b="Nouveau test : ${{ steps.nouveau.outcome }} · ancien test : ${{ steps.ancien.outcome }} · mêmes résultats : ${{ steps.comparer.outputs.pareil }}. Détail : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$t\" in:title" --json number -q '.[0].number')
+          if [ -n "$n" ]; then gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$b"
+          else gh issue create -R "$GITHUB_REPOSITORY" --title "$t" --body "$b" --assignee julians271102-cpu; fi
+          exit 1
