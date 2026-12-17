@@ -221,7 +221,7 @@ jobs:
           gh cache list -R "$GITHUB_REPOSITORY" --key riot- --sort created_at --order desc --limit 100 --json id -q '.[1:][].id' | while read id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY" || true; done
 
       - name: Lancer la vague suivante (collecte/file_attente.txt du dépôt privé)
-        if: success()
+        if: success() && inputs.essai == '15'
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
         run: |
