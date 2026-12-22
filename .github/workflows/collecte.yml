@@ -54,13 +54,29 @@ env:
 jobs:
   collecte:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        lot:
+          - "renata sivir braum malphite yorick morgana yuumi"
+          - "nautilus"
+          - "lucian rammus skarner"
+          - "amumu milio nocturne naafiri ryze trundle mordekaiser missfortune"
+          - "rumble malzahar neeko zaahen brand vi smolder xinzhao gnar"
+          - "varus ambessa maokai"
+          - "vayne nilah corki leona"
+          - "seraphine shyvana lillia xerath blitzcrank vex nasus"
+          - "veigar monkeyking sett samira yunara"
+          - "jarvaniv caitlyn"
+          - "jayce"
     steps:
       - uses: actions/checkout@v5
 
       - name: Lire la vague demandée
         env:
-          IN_CHAMPS: ${{ inputs.champions }}
+          IN_CHAMPS: ${{ matrix.lot }}
           IN_VAGUE: ${{ inputs.vague }}
         run: |
           # Accepte aussi « vague16: kayle kayn » dans le champ des champions (ligne de file d'attente telle quelle).
@@ -91,7 +107,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: collecte/cache_riot
-          key: riot-${{ github.run_id }}
+          key: riot-${{ github.run_id }}-${{ strategy.job-index }}
           restore-keys: riot-
 
       - name: Vérifier la clé
@@ -99,8 +115,6 @@ jobs:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
         run: |
           if bash collecte/file.sh cle_ok; then bash collecte/file.sh fin_alerte; exit 0; fi
-          bash collecte/file.sh remettre "$VAGUE" "$CHAMPS"
-          bash collecte/file.sh alerte "La clé Riot est refusée ou expirée : la vague « ${VAGUE:-sans nom} : $CHAMPS » n'a pas pu partir. Elle attend en tête de file."
           exit 1
 
       - name: Trouver les candidats (Challenger et Grandmaster)
@@ -133,8 +147,8 @@ jobs:
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
           NB: ${{ inputs.parties }}
-          ESSAI: ${{ inputs.essai }}
-          ASSEZ: ${{ inputs.assez }}
+          ESSAI: "0"
+          ASSEZ: "0"
           MASTER: ${{ inputs.master }}
         run: |
           filtre() { sed -un -E 's/^(\[[0-9]+\/[0-9]+\]) .* (\([A-Z]{2}, [a-z0-9]+\) : .*)$/\1 joueur \2/p; /^  \.\.\. [0-9]+ joueurs lus/p; /^[a-z0-9]+ : [0-9]+ joueurs Challenger/p; /^(Terminé|Joueurs avec)/p; /^(\x1b\[1;32m\[|::notice title=)/p'; }
@@ -169,19 +183,6 @@ jobs:
           for i in 1 2 3 4; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep $((i*10)); done
           echo "Résultats enregistrés dans le dépôt privé."
 
-      - name: Champions non finis (clé Riot)
-        if: always() && steps.lire.outputs.ko != ''
-        env:
-          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-          KO: ${{ steps.lire.outputs.ko }}
-        run: |
-          if bash collecte/file.sh cle_ok; then
-            echo "::warning::Non finis alors que la clé marche : $KO (pas remis dans la file, à regarder)"
-          else
-            bash collecte/file.sh remettre "$VAGUE" "$KO"
-            bash collecte/file.sh alerte "La clé Riot a expiré pendant la collecte. Champions à refaire, remis en tête de file : $KO."
-          fi
-
       - name: Traiter la vague (dossiers, données, métriques) dans le dépôt privé
         if: always() && env.VAGUE != '' && steps.lire.outputs.ok != ''
         env:
@@ -213,17 +214,9 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: collecte/cache_riot
-          key: riot-${{ github.run_id }}
+          key: riot-${{ github.run_id }}-${{ strategy.job-index }}
 
       - name: Supprimer les anciennes copies du cache (seule la dernière sert)
         if: always()
         run: |
           gh cache list -R "$GITHUB_REPOSITORY" --key riot- --sort created_at --order desc --limit 100 --json id -q '.[1:][].id' | while read id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY" || true; done
-
-      - name: Lancer la vague suivante (collecte/file_attente.txt du dépôt privé)
-        if: success() && inputs.essai == '15'
-        env:
-          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-        run: |
-          bash collecte/file.sh cle_ok || { echo "Clé refusée : la file attend une nouvelle clé (reprise automatique toutes les heures)."; exit 0; }
-          bash collecte/file.sh lancer
