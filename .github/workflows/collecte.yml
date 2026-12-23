@@ -61,6 +61,7 @@ jobs:
       matrix:
         lot:
           - "ambessa maokai"
+          - "sett samira yunara"
     steps:
       - uses: actions/checkout@v5
 
