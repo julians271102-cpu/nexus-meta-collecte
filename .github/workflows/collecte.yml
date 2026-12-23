@@ -60,17 +60,7 @@ jobs:
       max-parallel: 1
       matrix:
         lot:
-          - "renata sivir braum malphite yorick morgana yuumi"
-          - "nautilus"
-          - "lucian rammus skarner"
-          - "amumu milio nocturne naafiri ryze trundle mordekaiser missfortune"
-          - "rumble malzahar neeko zaahen brand vi smolder xinzhao gnar"
-          - "varus ambessa maokai"
-          - "vayne nilah corki leona"
-          - "seraphine shyvana lillia xerath blitzcrank vex nasus"
-          - "veigar monkeyking sett samira yunara"
-          - "jarvaniv caitlyn"
-          - "jayce"
+          - "ambessa maokai"
     steps:
       - uses: actions/checkout@v5
 
