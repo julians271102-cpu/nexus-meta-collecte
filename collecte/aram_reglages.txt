@@ -1,3 +1,2 @@
-minutes=10
-parties=40
-# essai 2
+minutes=330
+parties=0
