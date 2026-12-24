@@ -3,6 +3,7 @@
 """
 Nexus Meta : relève les parties d'ARAM (file 450) des joueurs Challenger et Grandmaster de tous les serveurs.
 
+Quand la liste est épuisée, on lit aussi les joueurs croisés dans leurs parties (parties marquées "n": 1).
 Pour chaque partie, les 10 joueurs sont gardés, sans aucun nom : champion, victoire, runes, sorts,
 objets finaux, objets de départ, ordre d'achat, ordre des compétences. Le classement et les builds
 (au taux de victoire) sont calculés ensuite.
@@ -13,7 +14,7 @@ Utilisation : python aram.py <dossier de sortie> --minutes 330 [--parties 0]
   --parties N : arrêter après N parties (petit essai).
 L'ARAM du chaos (file 2400) n'est pas donné par l'API de Riot.
 """
-import argparse, glob, gzip, json, os, threading, time
+import argparse, glob, gzip, json, os, random, threading, time
 import riot_commun as rc
 from riot_commun import say, LOCK, STOP, KeyRefused
 from chercher_candidats import PLATEFORMES, ligue
@@ -52,9 +53,14 @@ class Sortie:
         self.dossier, self.limite = dossier, limite
         os.makedirs(dossier, exist_ok=True)
         self.vues, self.nouvelles, self.tampon = set(), 0, []
+        self.graines = []   # parties des Challenger/GM déjà gardées : on y trouve les joueurs voisins
         for f in glob.glob(os.path.join(dossier, 'parties_*.jsonl.gz')):
             with gzip.open(f, 'rt', encoding='utf-8') as h:
-                self.vues.update(json.loads(l)['m'] for l in h)
+                for l in h:
+                    p = json.loads(l)
+                    self.vues.add(p['m'])
+                    if not p.get('n'):
+                        self.graines.append(p['m'])
         self.f_joueurs = os.path.join(dossier, 'joueurs.json')
         self.joueurs = {}
         if os.path.exists(self.f_joueurs):
@@ -107,16 +113,16 @@ def region(cluster, plats, sortie, fin):
         joueurs = [l[i] for i in range(max(map(len, listes), default=0)) for l in listes if i < len(l)]
         say('%s : %d joueurs Challenger ou Grandmaster' % (cluster, len(joueurs)))
         depuis = int(time.time() - JOURS * 86400)
-        for puuid in joueurs:
-            if STOP.is_set() or time.time() > fin:
-                return
+
+        def lire(puuid, nombre, voisin):
+            """Les parties d'un joueur. voisin : trouvé dans une partie d'un Challenger/GM, et non sur la liste."""
             cle = rc.court(puuid)
             if time.time() - sortie.joueurs.get(cle, 0) < RELIRE:
-                continue
+                return
             ids = rc.appel(cluster, '/lol/match/v5/matches/by-puuid/%s/ids' % rc.q(puuid),
-                           {'queue': FILE_ARAM, 'start': 0, 'count': 100, 'startTime': depuis})
+                           {'queue': FILE_ARAM, 'start': 0, 'count': nombre, 'startTime': depuis})
             if ids is None:
-                continue
+                return
             for mid in ids:
                 if STOP.is_set() or time.time() > fin:
                     return
@@ -129,9 +135,31 @@ def region(cluster, plats, sortie, fin):
                     continue
                 tl = rc.appel(cluster, '/lol/match/v5/matches/%s/timeline' % rc.q(mid))
                 if tl:
-                    sortie.ajouter(compacter(m, tl))
+                    partie = compacter(m, tl)
+                    if voisin:
+                        partie['n'] = 1   # à part, pour pouvoir les écarter à l'analyse
+                    sortie.ajouter(partie)
             with LOCK:
                 sortie.joueurs[cle] = int(time.time())
+
+        for puuid in joueurs:
+            if STOP.is_set() or time.time() > fin:
+                return
+            lire(puuid, 100, False)
+        # Liste épuisée (les Challenger/GM jouent peu en ARAM) : les joueurs croisés dans leurs parties.
+        with LOCK:
+            graines = [i for i in sortie.graines if rc.CLUSTER.get(i.split('_')[0].lower()) == cluster]
+        random.shuffle(graines)
+        connus, attente = set(joueurs), []
+        for mid in graines:
+            if STOP.is_set() or time.time() > fin:
+                return
+            if not attente:
+                m = rc.appel(cluster, '/lol/match/v5/matches/%s' % rc.q(mid))
+                attente = [p for p in ((m or {}).get('metadata') or {}).get('participants', []) if p not in connus]
+                connus.update(attente)
+            while attente and not STOP.is_set() and time.time() <= fin:
+                lire(attente.pop(), 20, True)
     except KeyRefused:
         STOP.set()
         say('La clé est refusée (expirée ou mal recopiée) : arrêt, les parties lues sont gardées.')
