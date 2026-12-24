@@ -1,0 +1,2 @@
+minutes=10
+parties=40

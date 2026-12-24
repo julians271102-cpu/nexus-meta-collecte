@@ -1,0 +1,93 @@
+name: Collecte ARAM
+
+# Lancée en changeant collecte/aram_reglages.txt sur la branche de travail.
+# Scripts publics ; les parties (sans aucun nom) partent dans le dépôt privé, sur la même branche (rien sur main).
+
+on:
+  push:
+    branches: [claude/project-thread-w0nin4]
+    paths: [collecte/aram_reglages.txt]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aram
+  cancel-in-progress: false
+
+env:
+  PRIVE: julians271102-cpu/nexus-meta
+  BRANCHE: claude/project-thread-w0nin4
+
+jobs:
+  aram:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        tour: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Lire les réglages
+        run: |
+          . collecte/aram_reglages.txt
+          echo "MINUTES=$minutes" >> "$GITHUB_ENV"; echo "PARTIES=$parties" >> "$GITHUB_ENV"
+          # petit essai (parties limitées) : un seul tour
+          if [ "$parties" != "0" ] && [ "${{ matrix.tour }}" != "1" ]; then echo "PASSER=1" >> "$GITHUB_ENV"; fi
+
+      - name: Vérifier la clé
+        if: env.PASSER != '1'
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+        run: |
+          if ! bash collecte/file.sh cle_ok; then
+            echo "::warning::Clé Riot refusée ou expirée : collecte ARAM en pause."
+            echo "PASSER=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Récupérer les parties déjà gardées (dépôt privé)
+        if: env.PASSER != '1'
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.PRIVE }}
+          ref: ${{ env.BRANCHE }}
+          token: ${{ secrets.RESULTATS_TOKEN }}
+          path: prive
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            collecte/resultats/aram/
+
+      - uses: actions/setup-python@v6
+        if: env.PASSER != '1'
+        with:
+          python-version: "3.12"
+
+      - name: Lire les parties d'ARAM
+        if: env.PASSER != '1'
+        working-directory: collecte
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+        run: |
+          set -o pipefail
+          python -u aram.py ../prive/collecte/resultats/aram --minutes "$MINUTES" --parties "$PARTIES" 2>&1 \
+            | tee journal.txt \
+            | sed -un -E '/^(Terminé|La clé|[0-9]+ parties déjà)/p; /^  \.\.\. [0-9]+ nouvelles/p; /^[a-z]+ : [0-9]+ joueurs/p' \
+            || { grep -E '^([A-Za-z]*Error|Traceback)' journal.txt | cut -c1-120; exit 1; }
+
+      - name: Enregistrer dans le dépôt privé
+        if: always() && env.PASSER != '1'
+        run: |
+          cd prive || exit 0
+          [ -d collecte/resultats/aram ] || exit 0
+          git config user.name "collecte-auto"
+          git config user.email "collecte-auto@users.noreply.github.com"
+          git add --sparse collecte/resultats/aram
+          git diff --cached --quiet && { echo "Rien à enregistrer."; exit 0; }
+          git commit -q -m "[skip ci] Collecte ARAM (tour ${{ matrix.tour }})"
+          for i in 1 2 3 4; do git pull -q --rebase origin "$BRANCHE" && git push -q origin "HEAD:$BRANCHE" && break; sleep $((i*10)); done
+          du -sh collecte/resultats/aram
