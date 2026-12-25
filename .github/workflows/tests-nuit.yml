@@ -2,6 +2,7 @@
 # Tourne ICI (dépôt public : minutes GitHub gratuites) sur la dernière version du site du dépôt privé (secret RESULTATS_TOKEN, lecture seule ici).
 # Lance l'ANCIEN test (pw_runes_all, toutes les pages, une par une) et le NOUVEAU (pw_runes_vite, en parallèle + données),
 # puis compare leurs résultats ligne à ligne. Échec ou résultats différents : une issue prévient Julian (e-mail).
+# Vérifie aussi que chaque objet et chaque rune du site existe encore dans le jeu (pw_objets, 25 décembre) : sinon une issue prévient Julian.
 # Les journaux ne contiennent que des noms de champions (aucun nom de joueur).
 name: Test des runes (nuit)
 
@@ -50,6 +51,23 @@ jobs:
           cd prive/tests && cp ../site/index.html index_test.html
           git -C .. log -1 --format='Version testée : %h (%cd)'
           node pw_runes_vite.js > nouveau.txt 2>&1; c=$?; tail -4 nouveau.txt; grep '^FAIL' nouveau.txt | head -40; exit $c
+
+      - name: Objets et runes du site encore dans le jeu (données de Riot du jour, aucun doublon)
+        id: objets
+        continue-on-error: true
+        run: |
+          cd prive/tests
+          node pw_objets.js --direct > objets.txt 2>&1 && c=0 || c=$?; cut -c1-600 objets.txt; exit $c
+
+      - name: Prévenir Julian si un objet ou une rune pose problème
+        if: steps.objets.outcome != 'success'
+        run: |
+          t="Objets ou runes du site à corriger"
+          b="$(grep '^FAIL' prive/tests/objets.txt | cut -c1-600)
+          Détail : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$t\" in:title" --json number -q '.[0].number')
+          if [ -n "$n" ]; then gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$b"
+          else gh issue create -R "$GITHUB_REPOSITORY" --title "$t" --body "$b" --assignee julians271102-cpu; fi
 
       - name: Ancien test (complet, une page à la fois)
         id: ancien
