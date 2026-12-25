@@ -3,6 +3,10 @@ name: Collecte des parties (API de Riot)
 # Dépôt public : seuls les scripts sont ici. Les résultats (joueurs, parties) partent dans le
 # dépôt privé julians271102-cpu/nexus-meta (secret RESULTATS_TOKEN). Aucun pseudo dans les journaux publics :
 # la sortie complète va dans un journal enregistré dans le dépôt privé, l'écran ne montre que la progression filtrée.
+# Mise à jour rapide (seulement la liste gardée du dépôt privé), choisie par le nom de la vague :
+#   maj-AAAA-MM-JJ-n   champions touchés par le patch : parties depuis cette date, l'ancien fichier est remplacé
+#   suivi-AAAA-MM-JJ-n champions non touchés : parties depuis le dernier relevé, ajoutées à l'ancien fichier
+#   rech-AAAA-MM-JJ-n  recherche complète (nouveaux joueurs), sans réutiliser l'ancienne liste
 # File automatique : à la fin, la vague est traitée (travail/scripts/apres_vague.sh du dépôt privé) puis la suivante part.
 # Clé Riot refusée : la vague (ou les champions non finis) revient en tête de file, une issue prévient l'utilisateur,
 # et reprise.yml relance la file toutes les heures dès qu'une clé valide est en place.
@@ -69,6 +73,10 @@ jobs:
           v=$(echo $v); c=$(echo $c)
           echo "VAGUE=$v" >> "$GITHUB_ENV"; echo "CHAMPS=$c" >> "$GITHUB_ENV"
           echo "Vague : ${v:-sans nom} ; champions : $c"
+          case "$v" in
+            maj-*) echo "LISTE=oui" >> "$GITHUB_ENV"; echo "DEPUIS=$(echo "$v" | cut -c5-14)" >> "$GITHUB_ENV" ;;
+            suivi-*) echo "LISTE=oui" >> "$GITHUB_ENV" ;;
+          esac
 
       - name: Récupérer la file d'attente et les listes de joueurs (dépôt privé)
         uses: actions/checkout@v5
@@ -80,6 +88,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             collecte/file_attente.txt
+            collecte/liste_gardee.json
             collecte/resultats/candidats_*.json
             collecte/resultats/rangs_*.json
 
@@ -115,7 +124,14 @@ jobs:
           for c in $CHAMPS; do
             c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
             R=../prive/collecte/resultats
-            if [ "$REUTILISER" = "oui" ] && [ -f "$R/candidats_$c.json" ] && [ -f "$R/rangs_$c.json" ]; then
+            case "$VAGUE" in rech-*) REUTILISER=non ;; esac
+            if [ "$LISTE" = "oui" ]; then
+              cp "$R/rangs_$c.json" . && cp ../prive/collecte/liste_gardee.json . || { echo "::error::$c : pas dans la liste gardée"; exit 1; }
+              if [ -z "$DEPUIS" ]; then
+                (cd ../prive && git sparse-checkout add "collecte/resultats/parties_$c.json")
+                cp "$R/parties_$c.json" . || { echo "::error::$c : pas d'ancien fichier de parties"; exit 1; }
+              fi
+            elif [ "$REUTILISER" = "oui" ] && [ -f "$R/candidats_$c.json" ] && [ -f "$R/rangs_$c.json" ]; then
               cp "$R/candidats_$c.json" "$R/rangs_$c.json" .
               echo "$c : liste de joueurs déjà trouvée, réutilisée"
             else
@@ -143,7 +159,10 @@ jobs:
             c=$(echo "$c" | tr 'A-Z' 'a-z' | tr -d " '")
             RANG=GRANDMASTER; [ "$MASTER" != "0" ] && RANG=MASTER
             echo "$(date +%H:%M) $c : lecture des parties"
-            if python -u relever.py "$c" "$NB" --rang-minimum "$RANG" --essai "${ESSAI:-15}" --assez "${ASSEZ:-20}" 2>&1 | tee -a journal.txt | filtre; then
+            OPT=()
+            [ "$LISTE" = "oui" ] && OPT+=(--liste liste_gardee.json)
+            [ -n "$DEPUIS" ] && OPT+=(--depuis "$DEPUIS")
+            if python -u relever.py "$c" "$NB" --rang-minimum "$RANG" --essai "${ESSAI:-15}" --assez "${ASSEZ:-20}" "${OPT[@]}" 2>&1 | tee -a journal.txt | filtre; then
               ok="$ok $c"; echo "$c : fichier de parties prêt"
             else
               ko="$ko $c"; echo "::warning::$c : collecte incomplète"

@@ -25,6 +25,12 @@ Pour aller plus vite sans changer les règles :
 Pour chaque partie jouée sur le champion, le script lit aussi la chronologie de la partie (1 requête de plus) :
 objets de départ, premiers achats, ordre des compétences.
 
+Mise à jour rapide (liste gardée) :
+    py relever.py renekton --liste liste_gardee.json [--depuis AAAA-MM-JJ]
+lit seulement les joueurs de la liste (revérifiés Grandmaster ou plus), toutes leurs nouvelles parties.
+    avec --depuis (champion touché par le patch) : le fichier de parties repart de zéro à cette date ;
+    sans --depuis (champion non touché) : on lit depuis le dernier relevé et on AJOUTE à l'ancien parties_<champion>.json.
+
 Résultat : parties_<champion>.json (à m'envoyer en pièce jointe) et dossier cache_riot (reprise en cas d'arrêt :
 relancer la même commande, tout ce qui a été lu est gardé). La clé se lit dans RIOT_API_KEY.
 """
@@ -234,6 +240,95 @@ def completer_maitrise(joueurs, champion):
         sum(1 for j in manque if j['maitrise_rang'] > 2)))
 
 
+# ---------------------------------------------------------------- joueurs à lire (recherche complète)
+def candidats_du_champion(nom, rang_min):
+    f_cand, f_rangs = 'candidats_%s.json' % nom.lower(), 'rangs_%s.json' % nom.lower()
+    for f in (f_cand, f_rangs):
+        if not os.path.exists(f):
+            say("Le fichier %s n'est pas dans ce dossier.%s" % (f, ' Lancez d\'abord : py verifier_rangs.py %s' % nom.lower() if f == f_rangs else ''))
+            return '', '', []
+    champion, voie, cands = rc.charger_candidats(f_cand)
+    ids_cand = {c['riotId'] for c in cands}
+    with open(f_rangs, encoding='utf-8') as h:
+        rangs = json.load(h).get('joueurs', {})
+    joueurs = []
+    for puuid, v in rangs.items():
+        if v.get('riotId') in ids_cand and v.get('tier') in rc.ORDRE_RANGS and \
+                rc.ORDRE_RANGS.index(v['tier']) >= rc.ORDRE_RANGS.index(rang_min):
+            joueurs.append({'riotId': v['riotId'], 'puuid': puuid, 'region': v.get('region', ''), 'liste': voie,
+                            'tier': v['tier'], 'lp': v.get('lp'), 'maitrise_rang': v.get('maitrise_rang'),
+                            'derniere_partie': v.get('derniere_partie')})
+    if not joueurs:
+        say('Aucun joueur de rang %s ou plus dans %s.' % (rang_min, f_rangs))
+        return champion, voie, []
+    completer_maitrise(joueurs, champion)
+    # candidats qui n'ont pas joué le champion depuis 30 jours : ignorés sans lire leurs parties
+    limite = (time.time() - 30 * 86400) * 1000
+    vieux = [j for j in joueurs if j.get('derniere_partie') and j['derniere_partie'] < limite]
+    if vieux:
+        say('%d candidats ignorés : %s pas joué depuis 30 jours.' % (len(vieux), champion))
+        joueurs = [j for j in joueurs if j not in vieux]
+        if not joueurs:
+            say('Aucun candidat n\'a joué %s ces 30 derniers jours.' % champion)
+            return champion, voie, []
+    # les plus probables d'abord : champion n°1 de leurs maîtrises, puis n°2, etc. ; à égalité, plus de LP
+    joueurs.sort(key=lambda j: (j.get('maitrise_rang') or 5, -(j.get('lp') or 0)))
+    return champion, voie, joueurs
+
+
+# ---------------------------------------------------------------- liste gardée (mise à jour rapide)
+def joueurs_de_la_liste(chemin, nom, rang_min):
+    """Joueurs A et B du champion, rang relu dans les listes Challenger et Grandmaster du jour.
+    Met aussi à jour rangs_<champion>.json (lu ensuite par filtrer_joueurs.py)."""
+    import chercher_candidats as cc
+    with open(chemin, encoding='utf-8') as h:
+        entree = json.load(h)[nom]
+    liste = entree['A'] + entree['B']
+    rangs_du_jour = {}
+    for plat in sorted({j['region'] for j in liste}):
+        for ligue in ('challenger', 'grandmaster'):
+            lg = cc.ligue(plat, ligue)
+            if not lg or not lg.get('entries'):
+                raise RuntimeError('classement %s %s illisible : on arrête pour ne perdre personne' % (ligue, plat))
+            for e in lg['entries']:
+                rangs_du_jour[e.get('puuid')] = (lg.get('tier', ligue.upper()), e.get('leaguePoints', 0))
+    f_rangs = 'rangs_%s.json' % nom
+    with open(f_rangs, encoding='utf-8') as h:
+        fichier = json.load(h)
+    joueurs = []
+    for j in liste:
+        tier, lp = rangs_du_jour.get(j['puuid'], ('MASTER', None))  # plus dans les listes : sous Grandmaster
+        fiche = fichier['joueurs'].setdefault(j['puuid'], {'riotId': j['riotId'], 'region': j['region']})
+        fiche['tier'], fiche['lp'] = tier, lp
+        if rc.ORDRE_RANGS.index(tier) >= rc.ORDRE_RANGS.index(rang_min):
+            joueurs.append({'riotId': j['riotId'], 'puuid': j['puuid'], 'region': j['region'], 'liste': 'auto',
+                            'tier': tier, 'lp': lp, 'avant': j.get('avant')})
+    with open(f_rangs, 'w', encoding='utf-8') as h:
+        json.dump(fichier, h, ensure_ascii=False, indent=1)
+    say('Liste gardée : %d joueurs, %d encore au rang voulu.' % (len(liste), len(joueurs)))
+    return joueurs
+
+
+def ajouter_ancien(resultat, ancien):
+    """Ajoute au nouveau relevé les parties et les joueurs de l'ancien fichier (parties lues additionnées)."""
+    deja = {g['matchId'] for g in resultat['parties']}
+    resultat['parties'] += [g for g in ancien['parties'] if g['matchId'] not in deja]
+    nouveaux = {j.get('puuid'): j for j in resultat['joueurs']}
+    for a in ancien['joueurs']:
+        n = nouveaux.get(a.get('puuid'))
+        if n is None:
+            resultat['joueurs'].append(a)
+            continue
+        for k in ('parties_lues', 'parties_champion'):
+            n[k] = (n.get(k) or 0) + (a.get(k) or 0)
+        postes = dict(a.get('postes') or {})
+        for k, v in (n.get('postes') or {}).items():
+            postes[k] = postes.get(k, 0) + v
+        n['postes'] = postes
+        if n['parties_lues']:
+            n['statut'] = 'ok'
+
+
 def main():
     args = sys.argv[1:]
 
@@ -250,6 +345,7 @@ def main():
     avec_chrono = '--sans-chronologie' not in args
     args = [a for a in args if a != '--sans-chronologie']
     depuis_txt = option('--depuis')
+    f_liste = option('--liste')
     rang_min = (option('--rang-minimum', 'GRANDMASTER') or 'GRANDMASTER').upper()
     nb, nom = 60, None
     for a in args:
@@ -268,38 +364,26 @@ def main():
             print('La date doit s\'écrire ainsi : 2026-11-18')
             return 2
     rc.verifier_cle()
-    f_cand, f_rangs = 'candidats_%s.json' % nom.lower(), 'rangs_%s.json' % nom.lower()
-    for f in (f_cand, f_rangs):
-        if not os.path.exists(f):
-            say("Le fichier %s n'est pas dans ce dossier.%s" % (f, ' Lancez d\'abord : py verifier_rangs.py %s' % nom.lower() if f == f_rangs else ''))
-            return 1
-    champion, voie, cands = rc.charger_candidats(f_cand)
-    ids_cand = {c['riotId'] for c in cands}
-    with open(f_rangs, encoding='utf-8') as h:
-        rangs = json.load(h).get('joueurs', {})
-    joueurs = []
-    for puuid, v in rangs.items():
-        if v.get('riotId') in ids_cand and v.get('tier') in rc.ORDRE_RANGS and \
-                rc.ORDRE_RANGS.index(v['tier']) >= rc.ORDRE_RANGS.index(rang_min):
-            joueurs.append({'riotId': v['riotId'], 'puuid': puuid, 'region': v.get('region', ''), 'liste': voie,
-                            'tier': v['tier'], 'lp': v.get('lp'), 'maitrise_rang': v.get('maitrise_rang'),
-                            'derniere_partie': v.get('derniere_partie')})
-    if not joueurs:
-        say('Aucun joueur de rang %s ou plus dans %s.' % (rang_min, f_rangs))
-        return 1
-    completer_maitrise(joueurs, champion)
-    # candidats qui n'ont pas joué le champion depuis 30 jours : ignorés sans lire leurs parties
-    limite = (time.time() - 30 * 86400) * 1000
-    vieux = [j for j in joueurs if j.get('derniere_partie') and j['derniere_partie'] < limite]
-    if vieux:
-        say('%d candidats ignorés : %s pas joué depuis 30 jours.' % (len(vieux), champion))
-        joueurs = [j for j in joueurs if j not in vieux]
-        if not joueurs:
-            say('Aucun candidat n\'a joué %s ces 30 derniers jours.' % champion)
-            return 1
-    # les plus probables d'abord : champion n°1 de leurs maîtrises, puis n°2, etc. ; à égalité, plus de LP
-    joueurs.sort(key=lambda j: (j.get('maitrise_rang') or 5, -(j.get('lp') or 0)))
     sortie = os.path.join(os.getcwd(), 'parties_%s.json' % nom.lower())
+    ancien = None
+    if f_liste:
+        essai, assez, nb = 0, 0, 100
+        with open(f_liste, encoding='utf-8') as h:
+            champion, voie = json.load(h)[nom.lower()]['champion'], 'auto'
+        if not depuis:
+            # champion non touché : reprendre depuis le dernier relevé, puis ajouter à l'ancien fichier
+            with open(sortie, encoding='utf-8') as h:
+                ancien = json.load(h)
+            depuis_txt = ancien['genere']
+            depuis = datetime.fromisoformat(depuis_txt).timestamp()
+        joueurs = joueurs_de_la_liste(f_liste, nom.lower(), rang_min)
+        if not joueurs:
+            say('Plus aucun joueur de la liste au rang voulu : refaire une recherche complète.')
+            return 1
+    else:
+        champion, voie, joueurs = candidats_du_champion(nom, rang_min)
+        if not joueurs:
+            return 1
     groupes = {}
     for j in joueurs:
         groupes.setdefault(rc.CLUSTER.get(j['region'], 'europe'), []).append(j)
@@ -311,9 +395,12 @@ def main():
         round(plus * (1 + nb * 1.1) / 47.0), round(plus * (1 + nb * 1.6) / 47.0)))
     say("Ne fermez pas la fenêtre et ne mettez pas l'ordinateur en veille. Ctrl+C pour arrêter (on reprend où on en était).\n")
     objets = noms_objets()
-    resultat = {'genere': datetime.now(timezone.utc).isoformat(), 'champion': champion, 'voie': voie,
+    maintenant = datetime.now(timezone.utc).isoformat()
+    resultat = {'genere': maintenant, 'champion': champion, 'voie': voie,
                 'regle_rang': rang_min, 'depuis': depuis_txt, 'parties_par_joueur': nb, 'essai': essai, 'assez': assez,
                 'noms_objets': objets, 'joueurs': [], 'parties': []}
+    if f_liste:
+        resultat['mode'] = 'liste'
     vus = {}
     suivis = {j['puuid'] for j in joueurs}
     stats = {'joueurs_ok': 0, 'parties_lues': 0, 'parties_champion': 0}
@@ -321,6 +408,8 @@ def main():
     ASSEZ = threading.Event()
 
     def sauver(fini):
+        if ancien and not fini:
+            return   # l'ancien fichier reste intact tant que tout n'est pas lu
         with LOCK:
             resultat['resume'] = dict(stats)
             resultat['interrompu'] = not fini
@@ -382,6 +471,11 @@ def main():
     elif STOP.is_set():
         say('Le travail déjà fait est gardé : relancez la même commande pour continuer.')
     stats.pop('cle_refusee', None)
+    if ancien:
+        if not fini:
+            say('Lecture incomplète : ancien fichier de parties gardé tel quel.')
+            return 1
+        ajouter_ancien(resultat, ancien)
     sauver(fini)
     retenus = [x for x in resultat['joueurs'] if x.get('statut') == 'ok' and x['parties_lues'] and
                x['parties_champion'] / x['parties_lues'] >= 0.5]
